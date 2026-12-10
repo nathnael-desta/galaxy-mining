@@ -1,184 +1,229 @@
-# Galaxy Mining: Frequent Subgraph Patterns in Galaxy Workflows
+# Galaxy Mining
 
-## Project Overview
+**Neural frequent subgraph mining on Galaxy scientific workflow graphs with Neo4j Aura integration.**
 
-**Galaxy Mining** is a project that applies **frequent subgraph mining** techniques to real-world Galaxy workflow data in order to extract recurrent patterns of tool usage. Galaxy is an open-source platform for building and sharing scientific data analysis workflows[\[1\]](https://en.wikipedia.org/wiki/Galaxy_%28computational_biology%29#:~:text=Galaxy,throughput%5B%2012). Each Galaxy workflow (or user session) can be represented as a graph of tool executions. This project leverages a **neural subgraph matching** approach to find common subgraphs (motifs) across many workflows. By using a pre-trained Graph Neural Network (GNN) model for subgraph pattern mining, the system efficiently discovers frequently occurring tool combinations and sequences. The results are then integrated with a Neo4j Aura graph database for interactive visualization and analysis of both the patterns and their occurrences in actual sessions.
+Galaxy Mining models bioinformatics tool executions across user sessions as a weighted, directed co-occurrence graph and applies a pre-trained Graph Neural Network (**SPMiner / NeuroMatch**) to extract recurring multi-tool workflow motifs (3–8 tools). Discovered subgraph patterns are exported as Cypher parameters and mapped back into **Neo4j Aura** alongside sessions for interactive motif and co-occurrence exploration.
 
-## Features
+---
 
-- **Custom Graph Dataset Loading** - Supports ingesting Galaxy workflow data as a graph dataset. The tool-sequence data (e.g. derived from Galaxy usage logs) is loaded into NetworkX graphs with attributes (e.g. edge weights representing frequency). This allows the pipeline to accept custom or updated datasets (via a pickled graph file) without code changes.
-- **Neural Subgraph Pattern Mining** - Utilizes a pre-trained **neural subgraph matcher** (based on the SPMiner algorithm) to mine frequent patterns. The mining algorithm uses a GNN-based decoder to search for subgraphs that occur frequently in the input graph dataset[\[2\]](https://github.com/snap-stanford/neural-subgraph-learning-GNN#:~:text=Frequent%20Subgraph%20Mining). Patterns are identified along with their structural relationships (i.e. the specific tools and directed connections in each pattern). This means the output patterns are not just frequent sets of tools, but actual subgraph structures (including the pattern's edges reflecting tool execution order or dependency).
-- **Integration with Neo4j Aura** - Provides integration with Neo4j (AuraDB) for visualizing the discovered patterns and exploring their context. The frequent patterns and (optionally) the Galaxy sessions can be exported to a Neo4j graph database. Neo4j's visualization tools allow interactive inspection, where patterns, tools, and sessions are all represented as nodes and relationships.
-- **Pattern-Session Relationship Mapping** - Supports mapping patterns to the Galaxy **sessions/workflows** in which they appear. Each discovered pattern can be linked to one or more session graphs that contain that subgraph. This relationship mapping allows users to query which sessions a given pattern occurred in, or conversely, which patterns were found in a particular session. It provides insight into how common workflows are composed of these building-block motifs.
-- **Pattern Co-occurrence Analytics** - Enables analysis of how patterns co-occur with each other across sessions. For example, if certain patterns tend to appear in the same workflow frequently, the system can represent this with a **co-occurrence relationship** between those pattern nodes in Neo4j. These pattern-to-pattern links (optionally weighted by co-occurrence count) help identify higher-level structures or pipelines (e.g. two subgraph patterns that frequently chain together). This feature is useful for exploring relationships between frequent motifs and could aid in recommendations or clustering of workflows.
+## Architecture & Pipeline
 
-## Installation & Setup
+```mermaid
+flowchart LR
+    A["Galaxy Workflow Sessions<br/>(2,000 sessions / 13,139 jobs)"] --> B["Tool Co-Occurrence Graph<br/>(120 Tool nodes, 5,933 directed edges)"]
+    B --> C["PyG / NetworkX Export & Labeling<br/>(aura_tool_graph_attr_weighted.pkl)"]
+    C --> D["Neural Subgraph Miner (SPMiner)<br/>Pre-trained GNN + Greedy Decoder"]
+    D --> E["Mined Subgraph Patterns<br/>(results/mined_patterns_fast.pkl)"]
+    E --> F["Cypher Parameter Export<br/>(data/patterns_param.cypher.txt)"]
+    F --> G["Neo4j AuraDB<br/>(:Pattern)-[:INCLUDES]->(:Tool)<br/>(:Pattern)-[:APPEARS_IN]->(:Session)"]
+```
 
-Follow these steps to set up the project environment and data:
+---
 
-- **Clone the Repository**: Clone the galaxy-mining repository to your local machine.  
+## Verified Dataset & Mining Results
 
-- git clone <https://github.com/nathnael-desta/galaxy-mining.git>  
-    cd galaxy-mining
+All metrics below are measured directly from the repository artifacts (`data/aura_tool_graph_attr_weighted.pkl`, `data/sessions.json`, and `results/mined_patterns_fast.pkl`):
 
-- **Create a Python Environment**: It's recommended to use **Conda** (or venv) to manage dependencies. Create a Conda environment with Python 3.11 (the project has been tested on Python 3.11). For example:  
+### 1. Tool Co-Occurrence Graph (`data/aura_tool_graph_attr_weighted.pkl`)
 
-- conda create -n galaxy-mining-env python=3.11 -y  
-    conda activate galaxy-mining-env
+| Metric | Verified Value |
+| --- | --- |
+| Graph Type | Directed, weighted (`nx.DiGraph`) |
+| Tool Nodes | **120** (45 named Galaxy tools + 75 synthetic `Tool_001`–`Tool_075`) |
+| Directed `TOOL_CO_OCCURRENCE` Edges | **5,933** (density `0.4155`, includes `64` self-loops) |
+| Total Transition Weight | **19,675** (min `1`, max `772`, mean `3.32`) |
+| Directed Degree per Node | Mean in/out degree `49.44` (total degree range `70`–`170`) |
+| Strongest Transition | `Samtools_Sort → Samtools_Index` (`weight = 772`) |
+| Highest-Strength Hub Tool | `MultiQC` (`weighted degree = 2,382`; total degree `169`) |
 
-- **Install Dependencies**: Install the required Python libraries. You can use pip to install the dependencies. This project relies on PyTorch (for the GNN), PyTorch Geometric, DeepSNAP, NetworkX, and Neo4j Python driver, among others. For example:  
+<p align="center">
+  <img src="docs/assets/tool_graph_overview.png" alt="Galaxy Tool Co-Occurrence Graph Overview" width="100%" />
+</p>
 
-- pip install torch torchvision torchaudio # PyTorch (use appropriate CUDA version if needed)  
-    pip install torch-geometric deepsnap networkx==2.8  
-    pip install numpy pandas tqdm seaborn matplotlib # common scientific libs  
-    pip install neo4j dotenv # for Neo4j integration
-- _(If a requirements.txt is provided in the repo, you can alternatively do pip install -r requirements.txt to install all needed packages.)_  
-    **Note:** The neural-subgraph-matcher-miner subdirectory contains the GNN model code and may have its own requirements (the above commands cover the major ones). Ensure PyTorch Geometric and DeepSNAP versions are compatible with your PyTorch version.
+### 2. Mined Subgraph Patterns (`results/mined_patterns_fast.pkl`)
 
-- **Obtain the Dataset**: The mining process requires a prepared Galaxy workflow graph dataset file (data/aura_tool_graph_attr_weighted.pkl). This file is a pickled directed graph (NetworkX DiGraph) where nodes correspond to Galaxy tools and directed edges represent tool usage transitions in workflows (with edge weights indicating frequency of that transition across sessions).
-- **If you have the dataset file provided**: Place aura_tool_graph_attr_weighted.pkl in the data/ folder (or adjust the config to point to its location). This file might be obtained from the project author or generated from Galaxy logs.
-- **To prepare the dataset yourself**: If you have access to Galaxy usage data or a Neo4j instance containing the tool usage graph, you can generate the pickle. For example, scripts/export_aura_to_pyg.py demonstrates how to fetch tool nodes and TOOL_CO_OCCURRENCE edges from a Neo4j Aura database and construct the graph. After obtaining a NetworkX graph (e.g., aura_tool_graph.pkl), run scripts/label_pickle.py to add necessary attributes (id, label for nodes and float edge_weight for edges) and save the final aura_tool_graph_attr_weighted.pkl. Ensure the graph is directed and each edge has an edge_weight attribute (the mining code expects this).
-- If you do not have the real Galaxy data, you may need to use a placeholder or synthetic dataset. The mining algorithm is general, but results will be meaningful only with real workflow data.
-- **Verify Installation (Optional)**: You can run scripts/smoke_env.py to check that all modules import correctly and the model checkpoint is accessible. This will print versions of Torch, NetworkX, and confirm the presence of the pre-trained model file at neural-subgraph-matcher-miner/ckpt/model.pt. The model checkpoint model.pt should be present in that folder (it is provided with the repository) - this is the pre-trained subgraph matching GNN used by the miner.
+Running `scripts/run_miner.py` under the `FAST` profile (`n_neighborhoods=400`, `n_trials=150`, `subgraph_sample_size=128`, `batch_size=32`, `out_batch_size=5`, `min_pattern_size=3`, `max_pattern_size=8`) extracted **28 directed subgraph patterns** containing **65 unique tools** (`26` named Galaxy tools and `39` `Tool_XXX` nodes):
 
-## Usage
+| Motif Size (Nodes) | Patterns Mined | Directed Edges (Min–Max) | Mean Directed Edges |
+| :---: | :---: | :---: | :---: |
+| **3** | 3 | 4 – 4 | 4.00 |
+| **4** | 5 | 6 – 7 | 6.60 |
+| **5** | 5 | 9 – 10 | 9.60 |
+| **6** | 5 | 14 – 17 | 15.20 |
+| **7** | 5 | 19 – 21 | 20.60 |
+| **8** | 5 | 26 – 29 | 27.00 |
 
-Once the environment is set up and the dataset is ready, you can run the subgraph mining pipeline and explore the results. Below are the typical steps:
+- **Most frequent tools in mined patterns:** `Tool_074` (9 patterns), `Minimap2` (7), `Samtools_Sort` (6), `Rscript` (5), `Bedtools_intersect` (4), `MultiQC` (4), `featureCounts` (4).
+- **Sample extracted motifs (`data/patterns_param.cypher.txt`):**
+  - `P001` (3 nodes, 4 edges): `MAFFT`, `Diamond`, `Tool_055`
+  - `P002` (3 nodes, 4 edges): `Bedtools_intersect`, `Minimap2`, `Tool_032`
+  - `P008` (4 nodes, 7 edges): `Samtools_Sort`, `BWA-MEM`, `Tool_027`, `Tool_046`
+  - `P010` (5 nodes, 10 edges): `featureCounts`, `DESeq2`, `Rscript`, `Tool_052`, `Tool_030`
+- **Full profile (`MINER_PROFILE=FULL`):** <!-- TODO: add metric (run FULL profile with 2,000 neighborhoods / 1,000 trials and record pattern count and runtime for results/mined_patterns.pkl) -->
 
-- **Run the Pattern Miner**: Use the run_miner.py script to execute the subgraph mining process on the dataset. This will invoke the neural subgraph mining decoder with the configured parameters. By default, the script runs in a fast mode for quick results. You can control the mining profile via an environment variable:
+<p align="center">
+  <img src="docs/assets/mined_patterns_summary.png" alt="SPMiner Mined Patterns Summary" width="100%" />
+</p>
 
-- \# FAST profile (quick test run, default)  
-    python scripts/run_miner.py  
-    <br/>\# FULL profile (more thorough mining - larger search, more patterns found)  
-    MINER_PROFILE=FULL python scripts/run_miner.py
-- The script will load the pre-trained model from neural-subgraph-matcher-miner/ckpt/model.pt and the dataset from data/aura_tool_graph_attr_weighted.pkl. It then launches the decoder (subgraph_mining.decoder) to find frequent subgraph patterns. Key parameters like min_pattern_size=3, max_pattern_size=8 (pattern node count limits) and search strategy (greedy) are already set in the script. If using the FAST profile, the mining uses a smaller sample (e.g., 400 neighborhoods, 150 trials) for a quick result; FULL uses larger values (2000 neighborhoods, 1000 trials) for a more exhaustive search.  
-    After running, the discovered patterns are saved as a list of NetworkX graphs in a pickle file under results/. By default:
+<!-- TODO: Visual — Add a Neo4j Aura Bloom / Browser screenshot here (`docs/assets/neo4j_aura_pattern_graph.png`) showing (:Pattern)-[:INCLUDES]->(:Tool) and (:Pattern)-[:APPEARS_IN]->(:Session) subgraphs -->
 
-- FAST run outputs to **results/mined_patterns_fast.pkl**
-- FULL run outputs to **results/mined_patterns.pkl**  
-    The console output will also indicate progress and when the process is complete.
-- **View Mining Results**: Once mining is complete, you can inspect the patterns. Each pattern is a subgraph (NetworkX DiGraph) representing a recurring tool sequence structure. To examine results:
-- Use the scripts/results_checker.py (if provided) or open a Python shell to load the pickle file and explore. For example:  
+---
 
-- import pickle, networkx as nx  
-    patterns = pickle.load(open("results/mined_patterns_fast.pkl", "rb"))  
-    print(f"Found {len(patterns)} patterns.")  
-    for i, g in enumerate(patterns\[:5\], 1):  
-    print(f"Pattern {i}: nodes={g.nodes(data=True)}, edges={g.edges(data=True)}")
-- This will print basic info for the first 5 patterns. Each pattern graph's nodes have attributes (like an id or label which should be the tool name) and edges have weights (if applicable). For example, a pattern might show something like "nodes=\['MAFFT', 'Tool_055', 'Diamond'\] and edges=\[('MAFFT', 'Diamond'), ('MAFFT', 'Tool_055'), ('Diamond', 'Tool_055'), ('Tool_055', 'MAFFT')\]", indicating a 3-tool sub-network with specific directed connections.
+## Tech Stack
 
-- You can also generate a prepared Cypher parameter file for Neo4j using scripts/export_patterns_for_aura.py. Running this script will read the mined patterns pickle and produce a file data/patterns_param.cypher.txt containing a Cypher parameter (:param) definition. This file lists all patterns with their details (pattern ID, size, node list, and edge list) in a format ready to be consumed by Neo4j.
-- **Load Results into Neo4j**: _This step is optional but recommended for visualization._ If you have a Neo4j Aura instance (or a local Neo4j database) set up, you can load the patterns and the tool graph for exploration:
-- **Connect to Neo4j**: Ensure your Neo4j instance is running. If using Aura, have your connection URI, username, and password ready. (You might have a .env file as used by the export script to store these credentials).
-- **Load Tool Nodes and Global Graph**: First, create nodes for each unique Galaxy tool and the relationships for tool co-occurrence (transitions). In the data/ folder, load_tools.cypher contains Cypher commands to create all Tool nodes with their id (tool name or identifier). You can copy-paste those MERGE statements into the Neo4j Browser query editor and run them to create the tool nodes. If you also want to visualize the entire tool usage graph, you should create relationships between tools. For example, if you have the aura_tool_graph.edgelist (tab-separated: ToolA, ToolB, weight), you can use Neo4j's LOAD CSV or write a Cypher query to create (:Tool)-\[:TOOL_CO_OCCURRENCE {weight:&lt;count&gt;}\]->(:Tool) relationships for each edge. This step will reproduce the aggregated workflow graph inside Neo4j.
-- **Load Patterns**: Now load the mined patterns. Open the patterns_param.cypher.txt file generated earlier and copy its contents into the Neo4j Browser. It defines a parameter \$patterns which is a list of maps describing each pattern. After setting that parameter (you should see a confirmation in Neo4j), run a Cypher query to create Pattern nodes and their connections to Tool nodes. For example:  
+- **Core ML & Graph Processing:** Python 3.11 (`environment.yml`), PyTorch `2.3.1+cpu`, PyTorch Geometric `2.5.3`, DeepSNAP `0.2.1`, NetworkX `3.2.1`, NumPy `2.3.3`, SciPy `1.16.2`, scikit-learn `1.7.2`
+- **Subgraph Mining Engine:** Integrated SNAP Neural Subgraph Learning (`neural-subgraph-matcher-miner/`, NeuroMatch + SPMiner) with pre-trained checkpoint `ckpt/model.pt`
+- **Graph Database & Export:** Neo4j Python Driver `5.28.2`, Neo4j AuraDB Cypher scripts, `python-dotenv` `1.1.1`
+- **Visualization & Inspection:** Matplotlib `3.10.6`, Pandas `2.3.3`
 
-- UNWIND \$patterns AS pat  
-    CREATE (p:Pattern {id: pat.pid, size: pat.size, edge_count: pat.edge_count})  
-    WITH p, pat  
-    UNWIND pat.nodes AS toolId  
-    MATCH (t:Tool {id: toolId})  
-    MERGE (p)-\[:INCLUDES\]->(t);
-- This will create a node for each pattern (labeled Pattern with properties like id and size) and connect it to the corresponding Tool nodes it includes. Now each pattern node is linked to the tools that form that pattern. (The pattern's internal edges can be inferred from those tools and possibly from an attribute list; by default we attach tools but not duplicate the pattern's internal tool-to-tool edges in the Neo4j model to keep it simple. The edge_count property on Pattern can be used to know how many connections are in the subgraph.)
+---
 
-- **(Optional) Load Sessions and Map Pattern Occurrence**: If you have the individual session (workflow) data and want to map patterns to sessions, you can create Session nodes and appropriate relationships. For instance, for each workflow session, create a (:Session {id: ...}) node and connect it to the tools or tool-tool edges that occurred in that session. A simpler approach is to link patterns directly to sessions: if a pattern's set of tools and edges is a subgraph of a session, create a relationship like (p:Pattern)-\[:APPEARS_IN\]->(s:Session). You would need to iterate over sessions and patterns to establish these links (this can be done via scripting or Cypher queries if session data is in Neo4j). Once done, you'll have a bipartite mapping of patterns to the sessions containing them.
-- **(Optional) Create Pattern Co-occurrence Relationships**: With pattern-to-session mapping in place, you can derive pattern co-occurrence. For example, run a Cypher query to find patterns that share a session:  
+## Quickstart & Reproducibility
 
-- MATCH (p1:Pattern)-\[:APPEARS_IN\]->(s:Session)<-\[:APPEARS_IN\]-(p2:Pattern)  
-    WHERE p1 <> p2  
-    MERGE (p1)-\[r:CO_OCCURS_WITH\]-(p2)  
-    ON CREATE SET r.weight = 1  
-    ON MATCH SET r.weight = r.weight + 1;
-- This will connect pattern nodes with an undirected relationship CO_OCCURS_WITH and count how many sessions they co-occur in (storing that in r.weight). After this, highly related patterns (that often appear together in the same workflows) will be directly linked in the graph.
+### 1. Environment Setup
 
-- **Example Queries (Neo4j)**: With the data loaded into Neo4j, you can perform various queries to explore and visualize the patterns:
-- _Find tools used in a specific session:_  
+```bash
+git clone https://github.com/nathnael-desta/galaxy-mining.git
+cd galaxy-mining
 
-- MATCH (s:Session {id: "S123"})-\[:CONTAINS\]->(t:Tool)  
-    RETURN s, t;
-- (This assumes you modeled a CONTAINS relationship from Session to Tool for each tool used in session S123. It will list all tools in that session.)
+conda create -n galaxy311 python=3.11 -y
+conda activate galaxy311
+pip install -r requirements.txt
+```
 
-- _Visualize a particular pattern:_  
+Verify imports and checkpoint availability (`neural-subgraph-matcher-miner/ckpt/model.pt`):
 
-- MATCH (p:Pattern {id: "P005"})-\[:INCLUDES\]->(t:Tool)  
-    RETURN p, t;
-- This retrieves pattern **P005** and all tools that are part of it. In the Neo4j Browser, you will see the Pattern node connected to its tools. You can visually distinguish the pattern by its central Pattern node. _(If you also loaded the global tool graph edges, you could overlay the pattern's edges: those tool nodes will likely be interconnected by TOOL_CO_OCCURRENCE relations which represent how they actually connect in workflows. By focusing on just the pattern's tools, you effectively highlight that subgraph in the global graph.)_
+```bash
+PYTHONPATH=neural-subgraph-matcher-miner python scripts/smoke_env.py
+```
 
-- _Find all patterns present in a given session:_  
+> **Note:** Several helper scripts resolve paths relative to `~/galaxy-mining` by default; clone into `~/galaxy-mining` or adjust `BASE`/`OUT_DIR` in the scripts if running from another directory.
 
-- MATCH (s:Session {id: "S123"})<-\[:APPEARS_IN\]-(p:Pattern)  
-    RETURN s, p;
-- This will return the session node and all Pattern nodes that have an APPEARS_IN relationship to that session (i.e. all patterns found in that workflow). You can add -\[:INCLUDES\]->(t:Tool) in the return path to also see the tools for each pattern.
+### 2. Graph Preparation (Optional — Pre-built Graph Included)
 
-- _Patterns that co-occur with a given pattern:_  
+The repository already ships `data/aura_tool_graph_attr_weighted.pkl` and `data/sessions.json`. To regenerate synthetic workflow data or pull from Neo4j Aura:
 
-- MATCH (:Pattern {id:"P001"})-\[:CO_OCCURS_WITH\]-(p2:Pattern)  
-    RETURN p2.id, p2.size, p2.edge_count, p2;
-- This finds all patterns that are linked to pattern P001 via co-occurrence. The query returns their IDs and sizes; you can also visualize by returning the pattern nodes and relationships. A dense cluster of pattern nodes connected by CO_OCCURS_WITH might indicate a set of motifs that often appear together in workflows.
+```bash
+# Synthetic Galaxy workflow co-occurrence graph (120 tools, 7 embedded motifs, seed=42)
+python scripts/generate_tool_cooc.py
+python scripts/generate_sessions.py
 
-- _Find patterns sharing a particular tool:_  
+# Or export an existing Neo4j Aura graph (requires NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD in .env)
+python scripts/export_aura_to_pyg.py
+python scripts/label_pickle.py
+```
 
-- MATCH (t:Tool {id:"FastQC"})<-\[:INCLUDES\]-(p:Pattern)  
-    RETURN t, p;
-- This will list all patterns that include the tool **FastQC**. This is useful for understanding which common sub-workflows involve a given tool.
+### 3. Run the Neural Subgraph Miner
 
-These queries are just examples - you can adjust or combine them to answer other questions (such as comparing two patterns' compositions, counting how many sessions a pattern appears in, etc.). Neo4j's visualization can be used to highlight subgraphs: for instance, you can display a session node with its tools and patterns to see how the patterns overlay on the actual tools used.
+```bash
+# FAST profile (400 neighborhoods, 150 trials -> results/mined_patterns_fast.pkl)
+PYTHONPATH=neural-subgraph-matcher-miner python scripts/run_miner.py
 
-## Visualization
+# FULL profile (2000 neighborhoods, 1000 trials -> results/mined_patterns.pkl)
+MINER_PROFILE=FULL PYTHONPATH=neural-subgraph-matcher-miner python scripts/run_miner.py
+```
 
-Using Neo4j Aura (or Neo4j Desktop) to visualize the data greatly helps in interpreting the results:
+`scripts/run_miner.py` automatically patches `common.models.SAGEConv.forward` (default `edge_weight=1`) and NumPy 2.x `VisibleDeprecationWarning` compatibility before invoking `subgraph_mining.decoder`.
 
-- **Pattern Graphs**: In Neo4j, each Pattern node connected to its Tool nodes gives a clear picture of the tools involved in that pattern. Because each pattern node has an INCLUDES relationship to multiple tools, you can spot common tools across different patterns (if two pattern nodes share a tool node in the visualization, that means those patterns have a tool in common). The structure of a pattern (i.e., which tools are connected to which within the pattern) can be inferred by considering the subgraph among those tools. If you loaded the global tool network, you can visually inspect how the tools in a pattern are interlinked by actual workflow connections. This effectively highlights the motif within the larger graph. For example, a pattern might form a small loop or a chain among a subset of tools - you would see those tool nodes and the TOOL_CO_OCCURRENCE edges between them in the Neo4j view, centered around the Pattern node.
-- **Session Graphs**: If session data is modeled (each session with its tool relationships), you can visualize an entire workflow as a graph of tools (perhaps with a session node connecting to all its tools or as a subgraph of tools connected by execution order). By also displaying the Pattern nodes that appear in that session (as per the APPEARS_IN relations), you can **visually overlay patterns on a session**. In the Neo4j Browser, you might, for instance, see a Session node connected to Pattern P001 and Pattern P005, indicating those patterns exist in that workflow. If you then expand those Pattern nodes to show their included tools, you can see which parts of the session graph correspond to each pattern (the tools that are part of the pattern will be a subset of the session's tools, and their interconnections will match the pattern's structure). This visual mapping helps validate that the mined patterns do represent actual recurring sub-workflows.
-- **Pattern Co-occurrence Network**: The CO_OCCURS_WITH relationships between Pattern nodes create a higher-level network of patterns. In this meta-graph, nodes represent entire patterns (motifs), and an edge between two pattern nodes means those patterns have been seen together in at least one session. Visualizing this can reveal clusters of patterns that commonly co-appear. You might interpret such clusters as parts of larger pipelines or related analysis steps. For example, Pattern A (quality control tools) might often co-occur with Pattern B (alignment and variant calling tools) in genomics workflows, indicating a common two-phase structure in many analyses. By adjusting the visualization (e.g., sizing nodes by their frequency or coloring by pattern size), you can get insights into which patterns are most central or which groupings of patterns frequently occur.
+### 4. Inspect Results & Export to Neo4j Aura
 
-Overall, the Neo4j visualization allows you to **interactively explore**: - Which tools constitute each frequent pattern. - How those patterns manifest inside actual workflow instances. - Relationships between different patterns (common tools or common sessions). - The overall structure of Galaxy usage, from individual tool interactions up to recurring multi-tool motifs.
+```bash
+python scripts/results_checker.py
+python scripts/export_patterns_for_aura.py   # writes data/patterns_param.cypher.txt
+```
 
-Using graph exploration features (Bloom or Browser search), you can click on a Pattern node to highlight its connections, double-click on a Session to see all its patterns and tools, etc., thereby piecing together a comprehensive picture of Galaxy workflow behaviors.
+---
 
-## Directory Structure
+## Neo4j Aura Integration & Cypher Queries
 
-The repository is organized as follows to separate code, data, and results:
+1. **Create Tool nodes & co-occurrence edges:** Run `data/load_tools.cypher` and `data/load_tool_cooc.cypher` (and optionally `data/load_sessions.cypher` for the 2,000 sessions / 13,139 jobs).
+2. **Load mined patterns:** Paste `data/patterns_param.cypher.txt` into Neo4j Browser to define `$patterns`, then execute:
 
-- **scripts/** - Python scripts for running the mining pipeline and related utilities:
-- run_miner.py: Main entry point to execute the subgraph mining decoder with appropriate parameters. Handles environment setup (patches, multiprocessing) and constructs the argument list for the mining module. Run this to start mining patterns on the dataset.
-- label_pickle.py: Utility to post-process a raw NetworkX graph pickle by adding missing attributes. It ensures the graph is directed and every edge has a numeric weight and edge_weight (required by the GNN), and assigns an id/label to nodes for readability.
-- export_aura_to_pyg.py: Script demonstrating how to fetch the tool graph from a Neo4j Aura DB. It queries all Tool nodes and TOOL_CO_OCCURRENCE edges, then builds a PyTorch Geometric Data object and a NetworkX graph. It writes out files like aura_tool_graph.edgelist and aura_tool_graph.pkl. (This is useful if you need to reconstruct or update the dataset from the database).
-- export_patterns_for_aura.py: After mining, use this to prepare the output for Neo4j. It reads the mined patterns pickle and converts it into a Cypher parameter format (patterns_param.cypher.txt). This makes it easy to import all patterns into Neo4j by simply setting the parameter and unwinding it in a query.
-- _(Additional scripts like smoke_env.py for environment testing, and possibly results_checker.py for inspecting outputs, are provided for convenience.)_
-- **data/** - Data and query files:
-- aura_tool_graph.edgelist: The edgelist of the Galaxy tool usage graph (tab-separated: ToolA ToolB weight). Each line represents a directed edge from tool A to tool B with an integer weight (frequency count). This was derived from Galaxy workflow histories, where weight indicates how many times that transition occurred in the dataset.
-- aura_tool_graph_attr_weighted.pkl: The NetworkX graph used as input to the miner (as discussed above). It contains the same nodes and edges as the edgelist, but in graph form with attributes. (Node attributes include id/label for the tool name; edge attributes include weight and edge_weight for frequency).
-- load_tools.cypher: A Cypher script listing all unique tools as MERGE statements. Used to create the Tool nodes in Neo4j.
-- patterns_param.cypher.txt: The Cypher parameter file for patterns output. Contains a single Cypher command to define a parameter \$patterns as a list of maps. Each map has keys: pid, size, edge_count, nodes (list of tool IDs in the pattern), and edges (list of {u,v} pairs representing directed edges in the pattern). This file is generated by export_patterns_for_aura.py and can be copy-pasted into Neo4j.
-- (Other files like aura_tool_index.json, etc., may also be present if generated by export scripts, containing mappings of tool names to indices, but they are not directly used in the mining pipeline.)
-- **results/** - Outputs generated by the mining process:
-- mined_patterns_fast.pkl (or mined_patterns.pkl for full run): Pickle file containing the list of mined pattern subgraphs. Each pattern is a NetworkX graph object (with nodes labeled as tools and edges representing connections). This is the primary output of the pattern mining step.
-- (If additional analysis is done, this folder could also contain things like counts.json or other analysis results, but by default it just holds the patterns.)
-- **neural-subgraph-matcher-miner/** - The integrated **Neural Subgraph Learning** library which powers the subgraph mining:
-- This directory is essentially a copy (or fork) of the code from the SNAP research team's _Neural Subgraph Learning_ project, which includes **NeuroMatch** (for subgraph matching) and **SPMiner** (for subgraph pattern mining). It contains sub-packages like subgraph_matching and subgraph_mining with the model definitions, training and decoder logic, etc.
-- Notable subdirectories: common/ (shared model components and data utilities), subgraph_matching/ (encoder training code for the matching task), subgraph_mining/ (the decoder used for pattern mining), analyze/ (scripts for analyzing embeddings or pattern counts). We leverage the subgraph_mining.decoder module from here via our run_miner.py.
-- ckpt/ inside this directory holds the pre-trained model checkpoint (model.pt). This model was trained on synthetic graphs for the subgraph matching task and is required for the decoder to work (as it provides the learned embedding space used to guide the pattern search).
-- The presence of this directory in the repo means you do **not** have to separately install the library - it's included. We credit the original authors (see below) for this component. If needed, you can refer to neural-subgraph-matcher-miner/README.md for more details on the underlying algorithms and configuration options.
+```cypher
+UNWIND $patterns AS pat
+CREATE (p:Pattern {id: pat.pid, size: pat.size, edge_count: pat.edge_count})
+WITH p, pat
+UNWIND pat.nodes AS toolId
+MATCH (t:Tool {id: toolId})
+MERGE (p)-[:INCLUDES]->(t);
+```
 
-_(Other standard files may be present, such as a license, README (this file), etc., which are not listed above.)_
+3. **Derive pattern-to-pattern co-occurrence (`CO_OCCURS_WITH`) across sessions:**
+
+```cypher
+MATCH (p1:Pattern)-[:APPEARS_IN]->(s:Session)<-[:APPEARS_IN]-(p2:Pattern)
+WHERE p1 <> p2
+MERGE (p1)-[r:CO_OCCURS_WITH]-(p2)
+ON CREATE SET r.weight = 1
+ON MATCH SET r.weight = r.weight + 1;
+```
+
+<details>
+<summary>Example Exploration Queries (Patterns, Sessions, Tools, and Motif Co-Occurrence)</summary>
+
+```cypher
+// Inspect a specific mined pattern and its tools
+MATCH (p:Pattern {id: "P005"})-[:INCLUDES]->(t:Tool)
+RETURN p, t;
+
+// Find all patterns that include FastQC
+MATCH (t:Tool {id: "FastQC"})<-[:INCLUDES]-(p:Pattern)
+RETURN t, p;
+
+// Find all patterns appearing in a session
+MATCH (s:Session {id: "S123"})<-[:APPEARS_IN]-(p:Pattern)
+RETURN s, p;
+
+// Find patterns that co-occur with P001 across sessions
+MATCH (:Pattern {id: "P001"})-[:CO_OCCURS_WITH]-(p2:Pattern)
+RETURN p2.id, p2.size, p2.edge_count, p2;
+```
+
+</details>
+
+---
+
+## Project Structure
+
+```text
+galaxy-mining/
+├── data/
+│   ├── aura_tool_graph_attr_weighted.pkl  # Weighted directed DiGraph fed into SPMiner
+│   ├── aura_tool_graph.pt / .edgelist     # PyG tensor & TSV edgelist exports
+│   ├── aura_tool_index.json               # tool2idx / idx2tool mappings (120 tools)
+│   ├── sessions.json                      # 2,000 synthetic sessions (13,139 jobs)
+│   ├── load_tools.cypher                  # Neo4j Tool node loader
+│   ├── load_tool_cooc.cypher              # Neo4j TOOL_CO_OCCURRENCE edge loader
+│   ├── load_sessions.cypher               # Neo4j Session/User/Job loader
+│   └── patterns_param.cypher.txt          # :param $patterns payload for Aura Browser
+├── docs/
+│   └── assets/
+│       ├── tool_graph_overview.png        # Top transitions & degree distribution chart
+│       └── mined_patterns_summary.png     # Motif size & tool frequency chart
+├── neural-subgraph-matcher-miner/         # SNAP NeuroMatch + SPMiner GNN codebase & ckpt/model.pt
+├── results/
+│   └── mined_patterns_fast.pkl            # 28 mined NetworkX DiGraph motifs (FAST profile)
+├── scripts/
+│   ├── run_miner.py                       # Main entry point (FAST / FULL profiles + runtime patches)
+│   ├── generate_tool_cooc.py              # Synthetic Galaxy tool co-occurrence generator
+│   ├── generate_sessions.py               # Random-walk session generator + Cypher emitter
+│   ├── export_aura_to_pyg.py              # Neo4j Aura -> PyG & NetworkX exporter
+│   ├── label_pickle.py                    # Adds node id/label & float edge_weight attributes
+│   ├── export_patterns_for_aura.py        # Converts mined pickle -> Cypher :param file
+│   ├── results_checker.py                 # Quick inspection of mined_patterns_fast.pkl
+│   └── smoke_env.py                       # Environment & checkpoint verification
+├── environment.yml
+├── requirements.txt
+└── LICENSE
+```
+
+---
 
 ## Credits & References
 
-This project stands on the shoulders of previous work in both the Galaxy community and graph mining research:
-
-- **Galaxy Project** - The workflow data analyzed here comes from the Galaxy platform (<https://galaxyproject.org>). Galaxy is a widely-used scientific workflow system that enables users to create and share data analysis pipelines. We used Galaxy usage logs (tool sequence data from Galaxy workflows) as the input graph for mining. Galaxy is an open-source, web-based platform for data-intensive biomedical research and beyond[\[1\]](https://en.wikipedia.org/wiki/Galaxy_%28computational_biology%29#:~:text=Galaxy,throughput%5B%2012). We thank the Galaxy community for making such workflow data available, as it enables interesting analyses like this mining of common patterns.
-- **Neural Subgraph Matching & SPMiner** - The core algorithm used for pattern mining is adapted from the **Neural Subgraph Learning** library by researchers at Stanford (Snap group). In particular, the **Subgraph Pattern Miner (SPMiner)** approach proposed by Ying et al. (2023/2024) is employed for finding frequent subgraphs. SPMiner is a GNN-based framework to extract frequent subgraph patterns from a graph dataset[\[2\]](https://github.com/snap-stanford/neural-subgraph-learning-GNN#:~:text=Frequent%20Subgraph%20Mining). This project includes code from the open-source repository that implements NeuroMatch and SPMiner. Credit goes to the original authors: Rex Ying, Tianyu Fu, Andrew Wang, Jiaxuan You, Yu Wang, and Jure Leskovec for their work on representation learning for subgraph mining. The pre-trained model (model.pt) provided here comes from their released resources, and the mining process closely follows their methodology (Greedy order-embedding guided search for motifs). For more details, see the paper _"Representation Learning for Frequent Subgraph Mining"_ (Ying et al., 2024) and the Neural Subgraph Learning GitHub repository.
-- **Inspiration and Related Work** - We also acknowledge that the idea of mining frequent patterns in scientific workflows has been explored in prior works (e.g., there are studies on discovering common sub-workflows in bioinformatics pipelines). This project brings a modern GNN-based approach to that problem. Additionally, the integration with Neo4j was inspired by the need to intuitively explore graph patterns - combining data mining with graph databases for analysis.
+- **Galaxy Project** — Open-source scientific workflow platform ([galaxyproject.org](https://galaxyproject.org)).
+- **Neural Subgraph Learning (NeuroMatch & SPMiner)** — Adapted from [snap-stanford/neural-subgraph-learning-GNN](https://github.com/snap-stanford/neural-subgraph-learning-GNN) (Ying et al., *Representation Learning for Frequent Subgraph Mining*).
 
 ## License
 
-This project is licensed under the **MIT License**. You are free to use, modify, and distribute this code under the terms of MIT. (See the LICENSE file for details, if provided, or the text of the MIT license.)
-
-[\[1\]](https://en.wikipedia.org/wiki/Galaxy_%28computational_biology%29#:~:text=Galaxy,throughput%5B%2012) Galaxy (computational biology) - Wikipedia
-
-[https://en.wikipedia.org/wiki/Galaxy_(computational_biology)](https://en.wikipedia.org/wiki/Galaxy_%28computational_biology%29)
-
-[\[2\]](https://github.com/snap-stanford/neural-subgraph-learning-GNN#:~:text=Frequent%20Subgraph%20Mining) GitHub - snap-stanford/neural-subgraph-learning-GNN
-
-<https://github.com/snap-stanford/neural-subgraph-learning-GNN>
+Released under the [MIT License](LICENSE).
