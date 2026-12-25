@@ -18,8 +18,11 @@ CHUNK_SIZE   = 300            # sessions per :param chunk in the cypher file (to
 def load_tools():
     if TOOLS_JSON.exists():
         tools = json.loads(TOOLS_JSON.read_text())
-        if isinstance(tools, dict) and "tools" in tools:
-            tools = tools["tools"]
+        if isinstance(tools, dict):
+            if "tools" in tools:
+                tools = tools["tools"]
+            elif "tool2idx" in tools:
+                tools = list(tools["tool2idx"].keys())
         return [str(t) for t in tools]
     raise SystemExit(f"Missing {TOOLS_JSON}. Run your tool generator first.")
 
@@ -95,7 +98,7 @@ def write_load_cypher(sessions):
     out = []
     # constraints
     out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (t:Tool)    REQUIRE t.id IS UNIQUE;")
-    out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (p:Pattern) REQUIRE p.pid IS UNIQUE;")
+    out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (p:Pattern) REQUIRE p.id IS UNIQUE;")
     out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (s:Session) REQUIRE s.id IS UNIQUE;")
     out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (u:User)    REQUIRE u.id IS UNIQUE;")
     out.append("CREATE CONSTRAINT IF NOT EXISTS FOR (j:Job)     REQUIRE j.id IS UNIQUE;")

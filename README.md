@@ -59,13 +59,11 @@ Running `scripts/run_miner.py` under the `FAST` profile (`n_neighborhoods=400`, 
   - `P002` (3 nodes, 4 edges): `Bedtools_intersect`, `Minimap2`, `Tool_032`
   - `P008` (4 nodes, 7 edges): `Samtools_Sort`, `BWA-MEM`, `Tool_027`, `Tool_046`
   - `P010` (5 nodes, 10 edges): `featureCounts`, `DESeq2`, `Rscript`, `Tool_052`, `Tool_030`
-- **Full profile (`MINER_PROFILE=FULL`):** <!-- TODO: add metric (run FULL profile with 2,000 neighborhoods / 1,000 trials and record pattern count and runtime for results/mined_patterns.pkl) -->
+- **Full profile (`MINER_PROFILE=FULL`):** Not yet run (2,000 neighborhoods / 1,000 trials pending)
 
 <p align="center">
   <img src="docs/assets/mined_patterns_summary.png" alt="SPMiner Mined Patterns Summary" width="100%" />
 </p>
-
-<!-- TODO: Visual — Add a Neo4j Aura Bloom / Browser screenshot here (`docs/assets/neo4j_aura_pattern_graph.png`) showing (:Pattern)-[:INCLUDES]->(:Tool) and (:Pattern)-[:APPEARS_IN]->(:Session) subgraphs -->
 
 ---
 
